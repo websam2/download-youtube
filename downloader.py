@@ -83,41 +83,37 @@ class _YdlLogger:
         logging.error(msg)
 
 
-def _format_download_error(raw_error, captured_messages=None, has_cookies=False):
-    """Map yt-dlp technical errors to clear, actionable Portuguese messages."""
+def _format_download_error(raw_error, captured_messages=None):
+    """Map yt-dlp technical errors to clear Portuguese messages advising to use another link."""
     text = str(raw_error or '').strip()
     combined = '\n'.join([text, *(captured_messages or [])]).lower()
 
     if 'sabr' in combined or 'po token' in combined or 'only images are available' in combined:
-        if has_cookies:
-            return (
-                "O YouTube restringiu os streams diretos deste vídeo (SABR / PO Token). "
-                "Mesmo com cookies, o YouTube exigiu verificação adicional para este vídeo; tente outro link."
-            )
         return (
-            "O YouTube bloqueou os streams diretos deste vídeo (SABR / PO Token). "
-            "Tente enviar um arquivo cookies.txt válido em 'Opções avançadas' ou tente outro vídeo."
+            "O YouTube restringiu os streams diretos deste vídeo. "
+            "Por favor, busque outro link para baixar."
         )
 
     if 'please sign in' in combined or 'sign in to confirm' in combined or 'use --cookies' in combined:
         return (
-            "Este vídeo exige login/confirmação no YouTube. "
-            "Envie um arquivo cookies.txt válido em 'Opções avançadas' e tente novamente."
+            "Este vídeo exige autenticação no YouTube. "
+            "Por favor, busque outro link público para baixar."
         )
 
     if 'private video' in combined:
-        return "Este vídeo é privado no YouTube e não pode ser baixado sem acesso."
+        return "Este vídeo é privado no YouTube. Por favor, busque outro link público para baixar."
 
     if 'this video is not available' in combined or 'video unavailable' in combined:
-        if has_cookies:
-            return "Vídeo indisponível ou bloqueado pelo YouTube mesmo com os cookies informados."
         return (
-            "Vídeo indisponível, restrito ou protegido pelo YouTube. "
-            "Verifique se o link é público ou tente enviar um cookies.txt em 'Opções avançadas'."
+            "Vídeo indisponível ou restrito pelo YouTube. "
+            "Por favor, busque outro link para baixar."
         )
 
     if 'requested format is not available' in combined:
-        return "Nenhum formato compatível ficou disponível para este vídeo no YouTube."
+        return (
+            "Nenhum formato compatível ficou disponível para este vídeo no YouTube. "
+            "Por favor, busque outro link para baixar."
+        )
 
     if text.startswith('ERROR:'):
         text = text[len('ERROR:'):].strip()
@@ -131,7 +127,6 @@ def _build_ydl_opts(
     js_runtimes=None,
     prefer_hls=False,
     download_dir='downloads',
-    cookiefile=None,
     logger=None,
 ):
     """Build yt-dlp options for the requested output format ('mp4' or 'mp3')."""
@@ -151,8 +146,6 @@ def _build_ydl_opts(
         ydl_opts['ffmpeg_location'] = ffmpeg_location
     if js_runtimes:
         ydl_opts['js_runtimes'] = js_runtimes
-    if cookiefile and os.path.exists(cookiefile):
-        ydl_opts['cookiefile'] = cookiefile
 
     if file_format == 'mp3':
         if not ffmpeg_location:
@@ -206,7 +199,6 @@ def download_playlist(
     on_item_downloaded=None,
     on_progress=None,
     download_dir='downloads',
-    cookiefile=None,
 ):
     """Download a YouTube playlist or video in the specified format ('mp4' or 'mp3')."""
     file_format = (file_format or 'mp4').lower()
@@ -215,7 +207,6 @@ def download_playlist(
 
     downloaded_videos = []
     ydl_logger = _YdlLogger()
-    has_cookies = bool(cookiefile and os.path.exists(cookiefile))
 
     try:
         os.makedirs(download_dir, exist_ok=True)
@@ -245,7 +236,6 @@ def download_playlist(
             progress_hook=_handle_progress,
             js_runtimes=js_runtimes,
             download_dir=download_dir,
-            cookiefile=cookiefile,
             logger=ydl_logger,
         )
 
@@ -294,7 +284,6 @@ def download_playlist(
                             js_runtimes=js_runtimes,
                             prefer_hls=True,
                             download_dir=download_dir,
-                            cookiefile=cookiefile,
                             logger=ydl_logger,
                         )
                         with yt_dlp.YoutubeDL(hls_opts) as hls_ydl:
@@ -317,10 +306,10 @@ def download_playlist(
                     logging.error(f"Erro ao baixar {title}: {str(e)}")
 
             if not downloaded_videos and last_item_error:
-                raise RuntimeError(_format_download_error(last_item_error, ydl_logger.messages, has_cookies))
+                raise RuntimeError(_format_download_error(last_item_error, ydl_logger.messages))
 
     except yt_dlp.utils.DownloadError as e:
-        friendly = _format_download_error(e, ydl_logger.messages, has_cookies)
+        friendly = _format_download_error(e, ydl_logger.messages)
         logging.error(f"Erro ao processar o download: {friendly}")
         raise RuntimeError(friendly) from e
     except Exception as e:

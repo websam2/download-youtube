@@ -21,21 +21,6 @@ def _resolve_download_folder():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'downloads')
 
 
-def _resolve_app_data_dir():
-    """Return a writable directory for internal app configuration (e.g., cookies.txt)."""
-    if getattr(sys, 'frozen', False):
-        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
-        return os.path.join(base, 'YouTube Media Studio')
-    return DOWNLOAD_FOLDER
-
-
-def _cookies_path():
-    custom = os.environ.get('YMS_COOKIES_FILE')
-    if custom:
-        return os.path.abspath(custom)
-    return os.path.join(_resolve_app_data_dir(), 'cookies.txt')
-
-
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, 'templates'),
@@ -156,7 +141,7 @@ def _get_merged_history():
     return items + extra_items
 
 
-def _run_download(url, file_format, use_cookies=True):
+def _run_download(url, file_format):
     """Execute download in background and track active job state."""
     global _active_downloads, _last_error, _progress
 
@@ -165,9 +150,6 @@ def _run_download(url, file_format, use_cookies=True):
         with _state_lock:
             _progress = info
 
-    cookies_file = _cookies_path()
-    cookie_arg = cookies_file if (use_cookies and os.path.exists(cookies_file)) else None
-
     try:
         download_playlist(
             url,
@@ -175,7 +157,6 @@ def _run_download(url, file_format, use_cookies=True):
             on_item_downloaded=_record_history_item,
             on_progress=_on_progress,
             download_dir=DOWNLOAD_FOLDER,
-            cookiefile=cookie_arg,
         )
     except Exception as e:
         with _state_lock:
@@ -198,7 +179,6 @@ def start_download():
     payload = request.get_json(silent=True) or {}
     url = (payload.get('url') or '').strip()
     file_format = (payload.get('format') or 'mp4').lower()
-    use_cookies = payload.get('use_cookies', True)
 
     if not url:
         return jsonify({"error": "URL não informada."}), 400
@@ -212,7 +192,7 @@ def start_download():
             _progress = {'status': 'starting', 'title': 'Obtendo informações...', 'index': 0, 'total': 1, 'percent': 0}
         threading.Thread(
             target=_run_download,
-            args=(url, file_format, bool(use_cookies)),
+            args=(url, file_format),
             daemon=True,
         ).start()
         return jsonify({"message": f"Download em {file_format.upper()} iniciado"}), 202
@@ -239,45 +219,10 @@ def list_downloads():
             'last_error': last_error,
             'progress': progress,
             'download_dir': DOWNLOAD_FOLDER,
-            'cookies_configured': os.path.exists(_cookies_path()),
         })
     except Exception as e:
         logging.error(f"Erro ao listar os arquivos: {str(e)}")
         return jsonify({'error': str(e)}), 500
-
-
-@app.route('/cookies', methods=['POST'])
-def save_cookies():
-    content = None
-    if 'file' in request.files:
-        uploaded = request.files['file']
-        raw = uploaded.read(5 * 1024 * 1024 + 1)
-        if len(raw) > 5 * 1024 * 1024:
-            return jsonify({'error': 'Arquivo cookies.txt muito grande (máx. 5 MB).'}), 400
-        try:
-            content = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            return jsonify({'error': 'O arquivo cookies.txt deve estar em texto UTF-8.'}), 400
-    else:
-        payload = request.get_json(silent=True) or {}
-        content = payload.get('content')
-
-    if not content or not content.strip():
-        return jsonify({'error': 'Nenhum conteúdo de cookies enviado.'}), 400
-
-    cookies_file = _cookies_path()
-    os.makedirs(os.path.dirname(cookies_file), exist_ok=True)
-    with open(cookies_file, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(content)
-    return jsonify({'configured': True, 'message': 'cookies.txt salvo com sucesso.'})
-
-
-@app.route('/cookies', methods=['DELETE'])
-def delete_cookies():
-    cookies_file = _cookies_path()
-    if os.path.exists(cookies_file):
-        os.remove(cookies_file)
-    return jsonify({'configured': False, 'message': 'cookies.txt removido.'})
 
 
 @app.route('/open-downloads-folder', methods=['POST'])

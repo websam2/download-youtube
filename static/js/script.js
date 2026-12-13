@@ -28,11 +28,6 @@ document.addEventListener("DOMContentLoaded", () => {
 	const historySummary = document.getElementById("history-summary");
 	const openFolderBtn = document.getElementById("open-folder-btn");
 	const historySearch = document.getElementById("history-search");
-	const cookiesFileInput = document.getElementById("cookies-file-input");
-	const uploadCookiesBtn = document.getElementById("upload-cookies-btn");
-	const removeCookiesBtn = document.getElementById("remove-cookies-btn");
-	const cookiesStatusPill = document.getElementById("cookies-status-pill");
-	const useCookiesToggle = document.getElementById("use-cookies-toggle");
 	const filterTabs = document.querySelectorAll(".filter-tab");
 	const countAll = document.getElementById("count-all");
 	const countMp3 = document.getElementById("count-mp3");
@@ -301,28 +296,12 @@ document.addEventListener("DOMContentLoaded", () => {
 		updatePlayerNavButtons();
 	}
 
-	function updateCookiesUI(configured) {
-		if (!cookiesStatusPill) return;
-		if (configured) {
-			cookiesStatusPill.textContent = "cookies.txt ativo";
-			cookiesStatusPill.classList.add("is-active");
-			removeCookiesBtn.hidden = false;
-			useCookiesToggle.disabled = false;
-		} else {
-			cookiesStatusPill.textContent = "Não configurado";
-			cookiesStatusPill.classList.remove("is-active");
-			removeCookiesBtn.hidden = true;
-			useCookiesToggle.disabled = true;
-		}
-	}
-
 	function fetchHistory() {
 		fetch("/list-downloads")
 			.then((response) => response.json())
 			.then((data) => {
 				allItems = data.videos || [];
 				currentDownloadDir = data.download_dir || "";
-				updateCookiesUI(Boolean(data.cookies_configured));
 				renderHistory();
 
 				if (data.downloading) {
@@ -409,53 +388,10 @@ document.addEventListener("DOMContentLoaded", () => {
 		});
 	}
 
-	if (uploadCookiesBtn && cookiesFileInput) {
-		uploadCookiesBtn.addEventListener("click", () => cookiesFileInput.click());
-		cookiesFileInput.addEventListener("change", () => {
-			const file = cookiesFileInput.files[0];
-			if (!file) return;
-			const formData = new FormData();
-			formData.append("file", file);
-
-			fetch("/cookies", { method: "POST", body: formData })
-				.then(async (res) => {
-					const payload = await res.json();
-					if (!res.ok) throw new Error(payload.error || "Falha ao enviar cookies.txt.");
-					return payload;
-				})
-				.then((data) => {
-					updateCookiesUI(Boolean(data.configured));
-					useCookiesToggle.checked = true;
-					showStatus(data.message || "cookies.txt salvo.", { type: "success" });
-				})
-				.catch((err) => {
-					showStatus(err.message, { type: "error" });
-				})
-				.finally(() => {
-					cookiesFileInput.value = "";
-				});
-		});
-	}
-
-	if (removeCookiesBtn) {
-		removeCookiesBtn.addEventListener("click", () => {
-			fetch("/cookies", { method: "DELETE" })
-				.then((res) => res.json())
-				.then((data) => {
-					updateCookiesUI(Boolean(data.configured));
-					showStatus(data.message || "cookies.txt removido.", { type: "info" });
-				})
-				.catch((err) => {
-					showStatus(`Erro ao remover cookies: ${err.message}`, { type: "error" });
-				});
-		});
-	}
-
 	downloadForm.addEventListener("submit", (event) => {
 		event.preventDefault();
 		const url = urlInput.value.trim();
 		const format = getSelectedFormat();
-		const useCookies = useCookiesToggle ? useCookiesToggle.checked : true;
 
 		if (!url) {
 			showStatus("Por favor, insira uma URL válida.", { type: "error" });
@@ -470,7 +406,7 @@ document.addEventListener("DOMContentLoaded", () => {
 		fetch("/download", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ url: url, format: format, use_cookies: useCookies }),
+			body: JSON.stringify({ url: url, format: format }),
 		})
 			.then((response) => {
 				if (!response.ok) {
