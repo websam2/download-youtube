@@ -1,6 +1,12 @@
 from datetime import datetime, timezone
 from flask import Flask, render_template, request, jsonify, send_from_directory
-from downloader import download_playlist, SUPPORTED_FORMATS
+from downloader import (
+    download_playlist,
+    DownloadCancelledError,
+    SUPPORTED_FORMATS,
+    SUPPORTED_MP3_QUALITIES,
+    SUPPORTED_MP4_QUALITIES,
+)
 import json
 import logging
 import os
@@ -35,7 +41,9 @@ _state_lock = threading.Lock()
 _history_lock = threading.Lock()
 _active_downloads = 0
 _last_error = None
+_last_cancelled = False
 _progress = None
+_cancel_event = threading.Event()
 
 # Garante que o diretório de downloads exista
 if not os.path.exists(DOWNLOAD_FOLDER):
@@ -141,9 +149,9 @@ def _get_merged_history():
     return items + extra_items
 
 
-def _run_download(url, file_format):
+def _run_download(url, file_format, quality, cancel_event):
     """Execute download in background and track active job state."""
-    global _active_downloads, _last_error, _progress
+    global _active_downloads, _last_error, _last_cancelled, _progress
 
     def _on_progress(info):
         global _progress
@@ -157,7 +165,13 @@ def _run_download(url, file_format):
             on_item_downloaded=_record_history_item,
             on_progress=_on_progress,
             download_dir=DOWNLOAD_FOLDER,
+            quality=quality,
+            cancel_event=cancel_event,
         )
+    except DownloadCancelledError:
+        with _state_lock:
+            _last_cancelled = True
+            _last_error = None
     except Exception as e:
         with _state_lock:
             _last_error = str(e)
@@ -175,24 +189,32 @@ def index():
 
 @app.route('/download', methods=['POST'])
 def start_download():
-    global _active_downloads, _last_error, _progress
+    global _active_downloads, _last_error, _last_cancelled, _progress, _cancel_event
     payload = request.get_json(silent=True) or {}
     url = (payload.get('url') or '').strip()
     file_format = (payload.get('format') or 'mp4').lower()
+    quality = str(payload.get('quality') or ('192' if file_format == 'mp3' else 'best')).lower()
 
     if not url:
         return jsonify({"error": "URL não informada."}), 400
     if file_format not in SUPPORTED_FORMATS:
         return jsonify({"error": f"Formato inválido: {file_format}. Use 'mp4' ou 'mp3'."}), 400
 
+    valid_qualities = SUPPORTED_MP3_QUALITIES if file_format == 'mp3' else SUPPORTED_MP4_QUALITIES
+    if quality not in valid_qualities:
+        quality = '192' if file_format == 'mp3' else 'best'
+
     try:
         with _state_lock:
             _active_downloads += 1
             _last_error = None
+            _last_cancelled = False
+            _cancel_event = threading.Event()
+            job_cancel_event = _cancel_event
             _progress = {'status': 'starting', 'title': 'Obtendo informações...', 'index': 0, 'total': 1, 'percent': 0}
         threading.Thread(
             target=_run_download,
-            args=(url, file_format),
+            args=(url, file_format, quality, job_cancel_event),
             daemon=True,
         ).start()
         return jsonify({"message": f"Download em {file_format.upper()} iniciado"}), 202
@@ -204,6 +226,15 @@ def start_download():
         return jsonify({"error": str(e)}), 400
 
 
+@app.route('/cancel-download', methods=['POST'])
+def cancel_download():
+    with _state_lock:
+        if _active_downloads > 0:
+            _cancel_event.set()
+            return jsonify({'message': 'Cancelando download...'})
+    return jsonify({'message': 'Nenhum download ativo.'})
+
+
 # Endpoint para listar histórico e arquivos baixados
 @app.route('/list-downloads', methods=['GET'])
 def list_downloads():
@@ -212,11 +243,13 @@ def list_downloads():
         with _state_lock:
             downloading = _active_downloads > 0
             last_error = _last_error
+            cancelled = _last_cancelled
             progress = _progress
         return jsonify({
             'videos': videos,
             'downloading': downloading,
             'last_error': last_error,
+            'cancelled': cancelled,
             'progress': progress,
             'download_dir': DOWNLOAD_FOLDER,
         })

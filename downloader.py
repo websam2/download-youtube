@@ -5,6 +5,12 @@ import sys
 import yt_dlp
 
 SUPPORTED_FORMATS = {'mp4', 'mp3'}
+SUPPORTED_MP4_QUALITIES = {'best', '1080', '720', '480'}
+SUPPORTED_MP3_QUALITIES = {'128', '192', '320'}
+
+
+class DownloadCancelledError(Exception):
+    """Raised when the user cancels an active download."""
 BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 EXEC_DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else BASE_DIR
 
@@ -128,8 +134,9 @@ def _build_ydl_opts(
     prefer_hls=False,
     download_dir='downloads',
     logger=None,
+    quality=None,
 ):
-    """Build yt-dlp options for the requested output format ('mp4' or 'mp3')."""
+    """Build yt-dlp options for the requested output format ('mp4' or 'mp3') and quality."""
     def _default_hook(d):
         if d.get('status') == 'downloading':
             logging.info(f"Baixando: {d.get('filename')}")
@@ -150,6 +157,7 @@ def _build_ydl_opts(
     if file_format == 'mp3':
         if not ffmpeg_location:
             raise RuntimeError("ffmpeg não encontrado para conversão em MP3.")
+        mp3_quality = quality if quality in SUPPORTED_MP3_QUALITIES else '192'
         ydl_opts['format'] = (
             'bestaudio[protocol^=m3u8]/best[protocol^=m3u8]/best'
             if prefer_hls else
@@ -158,22 +166,23 @@ def _build_ydl_opts(
         ydl_opts['postprocessors'] = [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
-            'preferredquality': '192',
+            'preferredquality': mp3_quality,
         }]
     else:
+        cap = f'[height<={quality}]' if quality in {'1080', '720', '480'} else ''
         if prefer_hls:
             ydl_opts['format'] = (
-                'bestvideo[ext=mp4][protocol^=m3u8]+bestaudio[protocol^=m3u8]/'
-                'best[ext=mp4][protocol^=m3u8]/'
-                'bestvideo[protocol^=m3u8]+bestaudio[protocol^=m3u8]/best'
+                f'bestvideo[ext=mp4]{cap}[protocol^=m3u8]+bestaudio[protocol^=m3u8]/'
+                f'best[ext=mp4]{cap}[protocol^=m3u8]/'
+                f'bestvideo{cap}[protocol^=m3u8]+bestaudio[protocol^=m3u8]/best{cap}/best'
             )
         elif ffmpeg_location:
             ydl_opts['format'] = (
-                'bestvideo[ext=mp4]+bestaudio[ext=m4a]/'
-                'bestvideo+bestaudio/best[ext=mp4]/best'
+                f'bestvideo[ext=mp4]{cap}+bestaudio[ext=m4a]/'
+                f'bestvideo{cap}+bestaudio/best[ext=mp4]{cap}/best{cap}/best'
             )
         else:
-            ydl_opts['format'] = 'best[ext=mp4]/best'
+            ydl_opts['format'] = f'best[ext=mp4]{cap}/best{cap}/best'
 
         if ffmpeg_location:
             ydl_opts['merge_output_format'] = 'mp4'
@@ -199,6 +208,8 @@ def download_playlist(
     on_item_downloaded=None,
     on_progress=None,
     download_dir='downloads',
+    quality=None,
+    cancel_event=None,
 ):
     """Download a YouTube playlist or video in the specified format ('mp4' or 'mp3')."""
     file_format = (file_format or 'mp4').lower()
@@ -215,7 +226,12 @@ def download_playlist(
         js_runtimes = _resolve_js_runtimes()
         current_item = {'title': '', 'index': 0, 'total': 1}
 
+        def _check_cancelled():
+            if cancel_event and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelado pelo usuário.")
+
         def _handle_progress(d):
+            _check_cancelled()
             if not on_progress:
                 return
             status = d.get('status')
@@ -237,10 +253,13 @@ def download_playlist(
             js_runtimes=js_runtimes,
             download_dir=download_dir,
             logger=ydl_logger,
+            quality=quality,
         )
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            _check_cancelled()
             info_dict = ydl.extract_info(url, download=False)
+            _check_cancelled()
             if 'entries' in info_dict:
                 entries = [entry for entry in info_dict['entries'] if entry]
             elif info_dict and 'webpage_url' in info_dict:
@@ -256,6 +275,7 @@ def download_playlist(
             total_entries = len(entries)
             last_item_error = None
             for idx, entry in enumerate(entries, start=1):
+                _check_cancelled()
                 title = entry.get('title', 'Título desconhecido')
                 current_item.update({'title': title, 'index': idx, 'total': total_entries})
                 if on_progress:
@@ -273,6 +293,7 @@ def download_playlist(
                         downloaded_info = ydl.extract_info(video_url, download=True)
                         active_ydl = ydl
                     except yt_dlp.utils.DownloadError as dl_err:
+                        _check_cancelled()
                         err_msg = str(dl_err)
                         if '403' not in err_msg and 'Requested format is not available' not in err_msg:
                             raise
@@ -285,6 +306,7 @@ def download_playlist(
                             prefer_hls=True,
                             download_dir=download_dir,
                             logger=ydl_logger,
+                            quality=quality,
                         )
                         with yt_dlp.YoutubeDL(hls_opts) as hls_ydl:
                             downloaded_info = hls_ydl.extract_info(video_url, download=True)
@@ -301,6 +323,8 @@ def download_playlist(
                     downloaded_videos.append(item)
                     if on_item_downloaded:
                         on_item_downloaded(item)
+                except DownloadCancelledError:
+                    raise
                 except Exception as e:
                     last_item_error = str(e)
                     logging.error(f"Erro ao baixar {title}: {str(e)}")
@@ -308,6 +332,9 @@ def download_playlist(
             if not downloaded_videos and last_item_error:
                 raise RuntimeError(_format_download_error(last_item_error, ydl_logger.messages))
 
+    except DownloadCancelledError:
+        logging.info("Download cancelado pelo usuário.")
+        raise
     except yt_dlp.utils.DownloadError as e:
         friendly = _format_download_error(e, ydl_logger.messages)
         logging.error(f"Erro ao processar o download: {friendly}")

@@ -116,7 +116,22 @@ def find_iscc():
 
 def build_setup_installer():
     iscc = find_iscc()
-    subprocess.run([iscc, os.path.join(PROJECT_ROOT, 'installer.iss')], check=True, cwd=PROJECT_ROOT)
+    output_dir = os.path.join(PROJECT_ROOT, 'dist', 'installer')
+    os.makedirs(output_dir, exist_ok=True)
+    temp_out = os.path.join(os.environ.get('TEMP', output_dir), 'yms_installer_build')
+    if os.path.exists(temp_out):
+        shutil.rmtree(temp_out)
+    os.makedirs(temp_out, exist_ok=True)
+
+    subprocess.run(
+        [iscc, f'/O{temp_out}', os.path.join(PROJECT_ROOT, 'installer.iss')],
+        check=True,
+        cwd=PROJECT_ROOT,
+    )
+    built_exe = os.path.join(temp_out, 'YouTubeMediaStudio-Setup.exe')
+    dest_exe = os.path.join(output_dir, 'YouTubeMediaStudio-Setup.exe')
+    shutil.copy2(built_exe, dest_exe)
+    shutil.rmtree(temp_out, ignore_errors=True)
 
 
 def main():
